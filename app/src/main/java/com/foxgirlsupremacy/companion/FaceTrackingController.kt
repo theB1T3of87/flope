@@ -6,9 +6,13 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
 import android.os.SystemClock
 import android.util.Log
 import android.view.WindowManager
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -113,12 +117,26 @@ class FaceTrackingController(
                         @Suppress("DEPRECATION")
                         val targetRotation = (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
                             .defaultDisplay.rotation
-                        val analysis = ImageAnalysis.Builder()
+                        // Request a 60 Hz camera stream when the selected front camera
+                        // advertises a compatible AE range. Unsupported devices keep CameraX's
+                        // normal automatic frame rate instead of failing camera startup.
+                        val cameraInfo = provider.getCameraInfo(CameraSelector.DEFAULT_FRONT_CAMERA)
+                        val supportedFpsRanges = Camera2CameraInfo.from(cameraInfo)
+                            .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                            .orEmpty()
+                        val targetFpsRange = supportedFpsRanges
+                            .filter { it.upper == 60 }
+                            .maxByOrNull { it.lower }
+                        val analysisBuilder = ImageAnalysis.Builder()
                             .setTargetRotation(targetRotation)
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                             .setTargetResolution(android.util.Size(640, 480))
-                            .build()
+                        if (targetFpsRange != null) {
+                            Camera2Interop.Extender(analysisBuilder)
+                                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, targetFpsRange)
+                        }
+                        val analysis = analysisBuilder.build()
                         analysis.setAnalyzer(cameraExecutor, ::analyze)
                         provider.unbindAll()
                         provider.bindToLifecycle(
@@ -126,7 +144,7 @@ class FaceTrackingController(
                             CameraSelector.DEFAULT_FRONT_CAMERA,
                             analysis,
                         )
-                        Log.i(TAG, "CameraX bound: front camera, targetRotation=$targetRotation, format=RGBA_8888")
+                        Log.i(TAG, "CameraX bound: front camera, targetRotation=$targetRotation, format=RGBA_8888, requestedFpsRange=${targetFpsRange ?: "device-default"}, supportedFpsRanges=$supportedFpsRanges")
                     } catch (error: Exception) {
                         Log.e(TAG, "Could not bind front camera", error)
                         publishTracking(null)
