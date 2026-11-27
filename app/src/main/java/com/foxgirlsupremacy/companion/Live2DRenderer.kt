@@ -10,9 +10,13 @@ import android.opengl.EGLSurface
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import android.util.Log
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.locks.LockSupport
 
-private const val FRAME_MS = 16L
+private const val FRAME_INTERVAL_NS = 16_666_667L
+private const val FPS_LOG_INTERVAL_NS = 5_000_000_000L
+private const val RENDER_TAG = "Live2DRenderer"
 private const val MOTION_PRIORITY = 3
 
 /** TextureView/EGL host for the Live2D Native SDK renderer. */
@@ -121,7 +125,17 @@ class Live2DRenderer(
                 NativeCubismBridge.nativeOnSurfaceCreated()
                 NativeCubismBridge.nativeOnSurfaceChanged(targetWidth, targetHeight)
                 onReady()
+                // Pace against an absolute deadline. Sleeping 16 ms AFTER drawing
+                // added the full render/swap cost to every frame (e.g. 12 ms render +
+                // 16 ms sleep capped the renderer near 36 FPS). This loop only waits
+                // for the remainder of the 60 Hz budget and never adds a fixed delay
+                // on top of GPU work or eglSwapBuffers' own vsync wait.
+                var nextFrameNs = System.nanoTime()
+                var fpsWindowStartNs = nextFrameNs
+                var framesInWindow = 0
+                var accumulatedFrameNs = 0L
                 while (running) {
+                    val frameStartNs = System.nanoTime()
                     while (true) (commands.poll() ?: break).invoke()
                     if (resizePending) {
                         NativeCubismBridge.nativeOnSurfaceChanged(targetWidth, targetHeight)
@@ -129,7 +143,29 @@ class Live2DRenderer(
                     }
                     NativeCubismBridge.nativeOnDrawFrame()
                     EGL14.eglSwapBuffers(display, eglSurface)
-                    try { sleep(FRAME_MS) } catch (_: InterruptedException) { if (!running) break }
+                    val frameEndNs = System.nanoTime()
+
+                    framesInWindow++
+                    accumulatedFrameNs += frameEndNs - frameStartNs
+                    if (frameEndNs - fpsWindowStartNs >= FPS_LOG_INTERVAL_NS) {
+                        val elapsedSeconds = (frameEndNs - fpsWindowStartNs) / 1_000_000_000.0
+                        val fps = framesInWindow / elapsedSeconds
+                        val averageFrameMs = accumulatedFrameNs / framesInWindow / 1_000_000.0
+                        Log.i(RENDER_TAG, "Cubism render: %.1f FPS, average draw+swap %.2f ms".format(fps, averageFrameMs))
+                        fpsWindowStartNs = frameEndNs
+                        framesInWindow = 0
+                        accumulatedFrameNs = 0L
+                    }
+
+                    nextFrameNs += FRAME_INTERVAL_NS
+                    val remainingNs = nextFrameNs - System.nanoTime()
+                    if (remainingNs > 0L) {
+                        LockSupport.parkNanos(remainingNs)
+                    } else if (-remainingNs >= FRAME_INTERVAL_NS) {
+                        // Do not accumulate timing debt after a slow frame.
+                        nextFrameNs = System.nanoTime()
+                    }
+                    if (Thread.interrupted() && !running) break
                 }
             } catch (_: Throwable) {
                 // Keep renderer failures isolated from the foreground overlay service.
