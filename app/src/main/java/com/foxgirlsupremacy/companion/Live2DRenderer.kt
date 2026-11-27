@@ -7,13 +7,16 @@ import android.opengl.EGLConfig
 import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
+import android.os.Build
+import android.os.SystemClock
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.locks.LockSupport
 
-private const val FRAME_MS = 16L
-private const val MOTION_PRIORITY = 3
+private const val TARGET_RENDER_FPS = 60
+private const val FRAME_INTERVAL_NS = 1_000_000_000L / TARGET_RENDER_FPS
 
 /** TextureView/EGL host for the Live2D Native SDK renderer. */
 class Live2DRenderer(
@@ -21,12 +24,13 @@ class Live2DRenderer(
     private val modelDir: String,
     private val modelJson: String,
     private val onReady: () -> Unit = {},
+    private val onRenderFps: (Float) -> Unit = {},
 ) : CharacterRenderer {
     private var view: NativeTextureView? = null
 
     override fun createView(context: Context): View {
         NativeCubismBridge.configure(appContext, modelDir, modelJson)
-        return NativeTextureView(context, onReady).also { view = it }
+        return NativeTextureView(context, onReady, onRenderFps).also { view = it }
     }
 
     override fun setState(state: CharacterState) {
@@ -62,9 +66,14 @@ class Live2DRenderer(
     override fun dispose() {
         view?.stop()
         view = null
+        onRenderFps(0f)
     }
 
-    private class NativeTextureView(context: Context, private val onReady: () -> Unit) : TextureView(context), TextureView.SurfaceTextureListener {
+    private class NativeTextureView(
+        context: Context,
+        private val onReady: () -> Unit,
+        private val onRenderFps: (Float) -> Unit,
+    ) : TextureView(context), TextureView.SurfaceTextureListener {
         private var renderThread: NativeRenderThread? = null
 
         init {
@@ -76,7 +85,7 @@ class Live2DRenderer(
         fun stop() { renderThread?.shutdown(); renderThread = null }
 
         override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-            renderThread = NativeRenderThread(surface, width, height, onReady).also { it.start() }
+            renderThread = NativeRenderThread(surface, width, height, onReady, onRenderFps).also { it.start() }
         }
         override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
             renderThread?.resize(width, height)
@@ -93,6 +102,7 @@ class Live2DRenderer(
         width: Int,
         height: Int,
         private val onReady: () -> Unit,
+        private val onRenderFps: (Float) -> Unit,
     ) : Thread("Fox-Cubism-GL") {
         @Volatile private var running = true
         @Volatile private var targetWidth = width
@@ -115,27 +125,51 @@ class Live2DRenderer(
         }
 
         override fun run() {
-            if (!initEgl()) { releaseEgl(); return }
+            if (!initEgl()) {
+                onRenderFps(0f)
+                releaseEgl()
+                return
+            }
             try {
                 NativeCubismBridge.nativeOnStart()
                 NativeCubismBridge.nativeOnSurfaceCreated()
                 NativeCubismBridge.nativeOnSurfaceChanged(targetWidth, targetHeight)
                 onReady()
+
+                var fpsWindowStartNs = SystemClock.elapsedRealtimeNanos()
+                var framesInWindow = 0
                 while (running) {
+                    val frameStartNs = System.nanoTime()
+
                     while (true) (commands.poll() ?: break).invoke()
                     if (resizePending) {
                         NativeCubismBridge.nativeOnSurfaceChanged(targetWidth, targetHeight)
                         resizePending = false
                     }
+
                     NativeCubismBridge.nativeOnDrawFrame()
-                    EGL14.eglSwapBuffers(display, eglSurface)
-                    try { sleep(FRAME_MS) } catch (_: InterruptedException) { if (!running) break }
+                    if (!EGL14.eglSwapBuffers(display, eglSurface)) break
+
+                    framesInWindow++
+                    val nowNs = SystemClock.elapsedRealtimeNanos()
+                    val elapsedNs = nowNs - fpsWindowStartNs
+                    if (elapsedNs >= 1_000_000_000L) {
+                        onRenderFps(framesInWindow * 1_000_000_000f / elapsedNs)
+                        framesInWindow = 0
+                        fpsWindowStartNs = nowNs
+                    }
+
+                    // Pace against a monotonic deadline instead of sleeping 16 ms after
+                    // rendering; this measures the complete frame and avoids cumulative drift.
+                    val remainingNs = FRAME_INTERVAL_NS - (System.nanoTime() - frameStartNs)
+                    if (remainingNs > 0L) LockSupport.parkNanos(remainingNs)
                 }
             } catch (_: Throwable) {
                 // Keep renderer failures isolated from the foreground overlay service.
             } finally {
                 runCatching { NativeCubismBridge.nativeOnStop() }
                 runCatching { NativeCubismBridge.nativeOnDestroy() }
+                onRenderFps(0f)
                 releaseEgl()
             }
         }
@@ -161,7 +195,14 @@ class Live2DRenderer(
             androidSurface = Surface(texture)
             eglSurface = EGL14.eglCreateWindowSurface(display, configs[0], androidSurface, surfaceAttributes, 0)
             if (context == EGL14.EGL_NO_CONTEXT || eglSurface == EGL14.EGL_NO_SURFACE) return false
-            return EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
+            if (!EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) return false
+
+            // Ask Android for a 60 Hz display mode when supported and synchronize swaps to vsync.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                androidSurface?.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            }
+            EGL14.eglSwapInterval(display, 1)
+            return true
         }
 
         private fun releaseEgl() {
