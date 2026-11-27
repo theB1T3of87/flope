@@ -414,29 +414,57 @@ void LAppModel::Update()
         CubismIdManager* ids = CubismFramework::GetIdManager();
         static unsigned int faceDiagnosticFrame = 0;
         const bool logFaceFrame = (++faceDiagnosticFrame % 60) == 1;
-        const auto setParam = [this, ids, logFaceFrame](const char* id, csmFloat32 value)
+        // Cubism models do not all use the same parameter ranges. In particular,
+        // some models use eye-open ranges larger than 0..1 and mouth-open ranges
+        // larger than 0..1. Convert normalized tracking values to each model's
+        // declared range instead of silently limiting their movement.
+        const auto findParam = [this, ids, logFaceFrame](const char* id) -> csmInt32
         {
-            CubismIdHandle handle = ids->GetId(id);
-            const csmInt32 index = _model->GetParameterIndex(handle);
-            if (index >= 0)
-            {
-                _model->SetParameterValue(index, value);
-            }
-            else if (logFaceFrame)
+            const csmInt32 index = _model->GetParameterIndex(ids->GetId(id));
+            if (index < 0 && logFaceFrame)
             {
                 LAppPal::PrintLogLn("[FaceTracking Cubism] model has no parameter '%s'", id);
             }
+            return index;
         };
-        setParam("ParamAngleX", face.angleX);
-        setParam("ParamAngleY", face.angleY);
-        setParam("ParamAngleZ", face.angleZ);
-        setParam("ParamBodyAngleX", face.angleX * 0.30f);
-        setParam("ParamEyeLOpen", face.eyeLOpen);
-        setParam("ParamEyeROpen", face.eyeROpen);
-        setParam("ParamEyeBallX", face.gazeX);
-        setParam("ParamEyeBallY", face.gazeY);
-        setParam("ParamMouthForm", face.mouthForm);
-        setParam("ParamMouthOpenY", face.mouthOpen);
+        const auto setRawParam = [this, &findParam](const char* id, csmFloat32 value)
+        {
+            const csmInt32 index = findParam(id);
+            if (index < 0) return;
+            const csmFloat32 minimum = _model->GetParameterMinimumValue(static_cast<csmUint32>(index));
+            const csmFloat32 maximum = _model->GetParameterMaximumValue(static_cast<csmUint32>(index));
+            _model->SetParameterValue(index, value < minimum ? minimum : (value > maximum ? maximum : value));
+        };
+        const auto setNormalizedParam = [this, &findParam](const char* id, csmFloat32 normalized)
+        {
+            const csmInt32 index = findParam(id);
+            if (index < 0) return;
+            const csmFloat32 minimum = _model->GetParameterMinimumValue(static_cast<csmUint32>(index));
+            const csmFloat32 maximum = _model->GetParameterMaximumValue(static_cast<csmUint32>(index));
+            const csmFloat32 amount = normalized < 0.0f ? 0.0f : (normalized > 1.0f ? 1.0f : normalized);
+            _model->SetParameterValue(index, minimum + (maximum - minimum) * amount);
+        };
+        const auto setSignedNormalizedParam = [this, &findParam](const char* id, csmFloat32 normalized)
+        {
+            const csmInt32 index = findParam(id);
+            if (index < 0) return;
+            const csmFloat32 minimum = _model->GetParameterMinimumValue(static_cast<csmUint32>(index));
+            const csmFloat32 maximum = _model->GetParameterMaximumValue(static_cast<csmUint32>(index));
+            const csmFloat32 amount = (normalized < -1.0f ? -1.0f : (normalized > 1.0f ? 1.0f : normalized));
+            _model->SetParameterValue(index, minimum + (maximum - minimum) * (amount + 1.0f) * 0.5f);
+        };
+
+        // Head angles are already expressed in degrees by the tracking adapter.
+        setRawParam("ParamAngleX", face.angleX);
+        setRawParam("ParamAngleY", face.angleY);
+        setRawParam("ParamAngleZ", face.angleZ);
+        setRawParam("ParamBodyAngleX", face.angleX * 0.30f);
+        setNormalizedParam("ParamEyeLOpen", face.eyeLOpen);
+        setNormalizedParam("ParamEyeROpen", face.eyeROpen);
+        setSignedNormalizedParam("ParamEyeBallX", face.gazeX);
+        setSignedNormalizedParam("ParamEyeBallY", face.gazeY);
+        setSignedNormalizedParam("ParamMouthForm", face.mouthForm);
+        setNormalizedParam("ParamMouthOpenY", face.mouthOpen);
 
         if (logFaceFrame)
         {
