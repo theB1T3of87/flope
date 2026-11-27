@@ -50,6 +50,21 @@ LAppModel::LAppModel()
     _idParamBodyAngleX = CubismFramework::GetIdManager()->GetId(ParamBodyAngleX);
     _idParamEyeBallX = CubismFramework::GetIdManager()->GetId(ParamEyeBallX);
     _idParamEyeBallY = CubismFramework::GetIdManager()->GetId(ParamEyeBallY);
+    _idParamEyeLOpen = CubismFramework::GetIdManager()->GetId("ParamEyeLOpen");
+    _idParamEyeROpen = CubismFramework::GetIdManager()->GetId("ParamEyeROpen");
+    _idParamMouthForm = CubismFramework::GetIdManager()->GetId("ParamMouthForm");
+    _idParamMouthOpenY = CubismFramework::GetIdManager()->GetId("ParamMouthOpenY");
+
+    _indexParamAngleX = -1;
+    _indexParamAngleY = -1;
+    _indexParamAngleZ = -1;
+    _indexParamBodyAngleX = -1;
+    _indexParamEyeLOpen = -1;
+    _indexParamEyeROpen = -1;
+    _indexParamEyeBallX = -1;
+    _indexParamEyeBallY = -1;
+    _indexParamMouthForm = -1;
+    _indexParamMouthOpenY = -1;
 }
 
 LAppModel::~LAppModel()
@@ -121,6 +136,22 @@ void LAppModel::SetupModel(ICubismModelSetting* setting)
         buffer = CreateBuffer(path.GetRawString(), &size);
         LoadModel(buffer, size);
         DeleteBuffer(buffer, path.GetRawString());
+
+        // Resolve model parameter indices once after loading. Parameter ordering is
+        // stable for this model instance, so the render loop avoids repeated ID lookups.
+        if (_model != NULL)
+        {
+            _indexParamAngleX = _model->GetParameterIndex(_idParamAngleX);
+            _indexParamAngleY = _model->GetParameterIndex(_idParamAngleY);
+            _indexParamAngleZ = _model->GetParameterIndex(_idParamAngleZ);
+            _indexParamBodyAngleX = _model->GetParameterIndex(_idParamBodyAngleX);
+            _indexParamEyeLOpen = _model->GetParameterIndex(_idParamEyeLOpen);
+            _indexParamEyeROpen = _model->GetParameterIndex(_idParamEyeROpen);
+            _indexParamEyeBallX = _model->GetParameterIndex(_idParamEyeBallX);
+            _indexParamEyeBallY = _model->GetParameterIndex(_idParamEyeBallY);
+            _indexParamMouthForm = _model->GetParameterIndex(_idParamMouthForm);
+            _indexParamMouthOpenY = _model->GetParameterIndex(_idParamMouthOpenY);
+        }
     }
 
     //Expression
@@ -411,13 +442,10 @@ void LAppModel::Update()
     // Apply the live camera pose after motion/physics updates so tracking drives the final pose.
     if (face.enabled && _model != NULL)
     {
-        CubismIdManager* ids = CubismFramework::GetIdManager();
         static unsigned int faceDiagnosticFrame = 0;
         const bool logFaceFrame = (++faceDiagnosticFrame % 60) == 1;
-        const auto setParam = [this, ids, logFaceFrame](const char* id, csmFloat32 value)
+        const auto setParam = [this, logFaceFrame](csmInt32 index, const char* id, csmFloat32 value)
         {
-            CubismIdHandle handle = ids->GetId(id);
-            const csmInt32 index = _model->GetParameterIndex(handle);
             if (index >= 0)
             {
                 _model->SetParameterValue(index, value);
@@ -427,25 +455,23 @@ void LAppModel::Update()
                 LAppPal::PrintLogLn("[FaceTracking Cubism] model has no parameter '%s'", id);
             }
         };
-        setParam("ParamAngleX", face.angleX);
-        setParam("ParamAngleY", face.angleY);
-        setParam("ParamAngleZ", face.angleZ);
-        setParam("ParamBodyAngleX", face.angleX * 0.30f);
-        setParam("ParamEyeLOpen", face.eyeLOpen);
-        setParam("ParamEyeROpen", face.eyeROpen);
-        setParam("ParamEyeBallX", face.gazeX);
-        setParam("ParamEyeBallY", face.gazeY);
-        setParam("ParamMouthForm", face.mouthForm);
-        setParam("ParamMouthOpenY", face.mouthOpen);
+        setParam(_indexParamAngleX, "ParamAngleX", face.angleX);
+        setParam(_indexParamAngleY, "ParamAngleY", face.angleY);
+        setParam(_indexParamAngleZ, "ParamAngleZ", face.angleZ);
+        setParam(_indexParamBodyAngleX, "ParamBodyAngleX", face.angleX * 0.30f);
+        setParam(_indexParamEyeLOpen, "ParamEyeLOpen", face.eyeLOpen);
+        setParam(_indexParamEyeROpen, "ParamEyeROpen", face.eyeROpen);
+        setParam(_indexParamEyeBallX, "ParamEyeBallX", face.gazeX);
+        setParam(_indexParamEyeBallY, "ParamEyeBallY", face.gazeY);
+        setParam(_indexParamMouthForm, "ParamMouthForm", face.mouthForm);
+        setParam(_indexParamMouthOpenY, "ParamMouthOpenY", face.mouthOpen);
 
         if (logFaceFrame)
         {
             LAppPal::PrintLogLn("[FaceTracking Cubism] received angle=(%.2f,%.2f,%.2f) gaze=(%.2f,%.2f) eyes=(%.2f,%.2f) mouth=(%.2f,%.2f) indices=(%d,%d,%d)",
                 face.angleX, face.angleY, face.angleZ, face.gazeX, face.gazeY,
                 face.eyeLOpen, face.eyeROpen, face.mouthForm, face.mouthOpen,
-                _model->GetParameterIndex(ids->GetId("ParamAngleX")),
-                _model->GetParameterIndex(ids->GetId("ParamAngleY")),
-                _model->GetParameterIndex(ids->GetId("ParamAngleZ")));
+                _indexParamAngleX, _indexParamAngleY, _indexParamAngleZ);
         }
     }
 
