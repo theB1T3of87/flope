@@ -44,7 +44,7 @@ class FaceTrackingSettingsActivity : AppCompatActivity() {
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         root.addView(TextView(this).apply {
-            text = "Valores em tempo real enviados ao Live2D Cubism."
+            text = "Valores do rastreamento MNN enviados ao Live2D Cubism."
             textSize = 14f
             alpha = 0.75f
             setPadding(0, dp(6), 0, dp(16))
