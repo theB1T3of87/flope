@@ -42,7 +42,7 @@ The upstream tracker currently emits face results when landmarks are available. 
 - Android NDK `28.2.13676358`
 - CMake `3.22.1`
 
-The upstream native inference binaries are currently `arm64-v8a` only. The CI workflow checks out the exact upstream revision into `third_party/VirtualFaceCapture-MNN` before Gradle configures the included modules. Local builds must perform the same checkout; see the root README.
+The upstream native inference binaries are currently `arm64-v8a` only. The adapter disables the tracker's direct-YUV queue path because its queued plane buffers can outlive the Camera2 `ImageReader` callback; the RGB staging path copies the frame before the source image is closed. The CI workflow checks out the exact upstream revision into `third_party/VirtualFaceCapture-MNN` before Gradle configures the included modules. Local builds must perform the same checkout; see the root README.
 
 ## Verification
 
