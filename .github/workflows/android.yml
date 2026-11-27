@@ -3,7 +3,7 @@ name: Build Live2D Vtuber Studio APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, fix/face-tracking-priority, fix/mediapipe-vtuber-theme]
+    branches: [main, fix/face-tracking-priority, fix/mediapipe-vtuber-theme, rewrite/face-tracking-from-scratch]
 
 permissions:
   contents: read
