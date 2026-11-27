@@ -287,9 +287,11 @@ class FaceTrackingController(
             for (k in 0..2) sum += current[row * 3 + k] * neutral[column * 3 + k]
             relative[row * 3 + column] = sum
         }
-        val yaw = atan2(-relative[6], sqrt(relative[0] * relative[0] + relative[3] * relative[3]))
-        val pitch = atan2(relative[7], relative[8])
-        val roll = atan2(relative[3], relative[0])
+        // Decompose the relative rotation as yaw (horizontal), pitch (vertical), roll (tilt).
+        // The previous mapping rotated these axes cyclically, sending horizontal turns to ParamAngleZ.
+        val yaw = atan2(relative[3], relative[0])
+        val pitch = atan2(-relative[6], sqrt(relative[0] * relative[0] + relative[3] * relative[3]))
+        val roll = atan2(relative[7], relative[8])
         val degrees = 180f / Math.PI.toFloat()
         return Triple(
             (yaw * degrees * 1.35f).coerceIn(-30f, 30f),

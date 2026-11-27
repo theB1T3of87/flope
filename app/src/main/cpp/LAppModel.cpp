@@ -37,7 +37,6 @@ LAppModel::LAppModel()
     , _modelSetting(NULL)
     , _userTimeSeconds(0.0f)
     , _motionUpdated(false)
-    , _faceTrackingActive(false)
 {
     if (DebugLogEnable)
     {
@@ -373,15 +372,7 @@ void LAppModel::Update()
     const csmFloat32 deltaTimeSeconds = LAppPal::GetDeltaTime();
     _userTimeSeconds += deltaTimeSeconds;
 
-    // Face tracking takes ownership of the head pose. Stop an already-running
-    // idle motion on activation and do not auto-start another idle motion until
-    // tracking is disabled; explicit user-triggered motions remain available.
     const JniBridgeC::FaceTrackingData face = JniBridgeC::GetFaceTrackingData();
-    if (face.enabled && !_faceTrackingActive)
-    {
-        _motionManager->StopAllMotions();
-    }
-    _faceTrackingActive = face.enabled;
 
     // モーションによるパラメータ更新の有無
     _motionUpdated = false;
@@ -390,11 +381,10 @@ void LAppModel::Update()
     _model->LoadParameters(); // 前回セーブされた状態をロード
     if (_motionManager->IsFinished())
     {
-        if (!face.enabled)
-        {
-            // モーションの再生がない場合、待機モーションの中からランダムで再生する
-            StartRandomMotion(MotionGroupIdle, PriorityIdle);
-        }
+        // Keep the model's idle motion running while face tracking is active.
+        // Camera-driven parameters are applied below, after motion updates, so tracking
+        // still has final control of head, eye and mouth movement.
+        StartRandomMotion(MotionGroupIdle, PriorityIdle);
     }
     else
     {

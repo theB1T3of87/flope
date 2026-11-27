@@ -11,8 +11,9 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.locks.LockSupport
 
-private const val FRAME_MS = 16L
+private const val FRAME_INTERVAL_NS = 1_000_000_000L / 60L
 private const val MOTION_PRIORITY = 3
 
 /** TextureView/EGL host for the Live2D Native SDK renderer. */
@@ -122,14 +123,21 @@ class Live2DRenderer(
                 NativeCubismBridge.nativeOnSurfaceChanged(targetWidth, targetHeight)
                 onReady()
                 while (running) {
+                    val frameStartNs = System.nanoTime()
                     while (true) (commands.poll() ?: break).invoke()
                     if (resizePending) {
                         NativeCubismBridge.nativeOnSurfaceChanged(targetWidth, targetHeight)
                         resizePending = false
                     }
                     NativeCubismBridge.nativeOnDrawFrame()
-                    EGL14.eglSwapBuffers(display, eglSurface)
-                    try { sleep(FRAME_MS) } catch (_: InterruptedException) { if (!running) break }
+                    if (!EGL14.eglSwapBuffers(display, eglSurface)) {
+                        throw IllegalStateException("eglSwapBuffers failed: ${EGL14.eglGetError()}")
+                    }
+
+                    // EGL swap interval is synchronized to display refresh. Pace to 60 Hz
+                    // on faster panels without adding another 16 ms after a vsync-blocking swap.
+                    val remainingNs = FRAME_INTERVAL_NS - (System.nanoTime() - frameStartNs)
+                    if (remainingNs > 0L) LockSupport.parkNanos(remainingNs)
                 }
             } catch (_: Throwable) {
                 // Keep renderer failures isolated from the foreground overlay service.
@@ -161,7 +169,9 @@ class Live2DRenderer(
             androidSurface = Surface(texture)
             eglSurface = EGL14.eglCreateWindowSurface(display, configs[0], androidSurface, surfaceAttributes, 0)
             if (context == EGL14.EGL_NO_CONTEXT || eglSurface == EGL14.EGL_NO_SURFACE) return false
-            return EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
+            if (!EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) return false
+            EGL14.eglSwapInterval(display, 1)
+            return true
         }
 
         private fun releaseEgl() {
