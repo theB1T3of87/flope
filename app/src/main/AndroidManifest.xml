@@ -20,6 +20,10 @@
         android:theme="@style/Theme.VTuber">
 
         <activity
+            android:name=".FaceTrackingSettingsActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".MainActivity"
             android:exported="true">
             <intent-filter>
