@@ -617,6 +617,8 @@ class OverlayService : LifecycleService(), SharedPreferences.OnSharedPreferenceC
         spriteHeightPx = (spriteWidthPx * PORTRAIT_RATIO).toInt()
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
     private fun bottomMarginPx(): Int = (24 * resources.displayMetrics.density).toInt()
 
     private fun screenSize(): Point {
