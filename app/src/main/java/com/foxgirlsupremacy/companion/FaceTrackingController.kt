@@ -52,6 +52,11 @@ class FaceTrackingController(
                     return@execute
                 }
 
+                // The upstream direct-YUV path queues Image plane buffers after the
+                // ImageReader callback returns. Use its RGB staging path here so each
+                // frame is copied before Camera2 closes the source Image.
+                tracker.useDirectYuvMode = false
+
                 tracker.onFaceCaptureFrame = { blendShapes, headPose ->
                     if (!stopped.get()) {
                         val revision = settings.calibrationRevision
