@@ -51,7 +51,7 @@ android {
 }
 
 extra["ASSET_DIR"] = "$projectDir/src/main/assets"
-apply(from = "download_tasks.gradle.kts")
+apply(from = file("download_tasks.gradle.kts"))
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
