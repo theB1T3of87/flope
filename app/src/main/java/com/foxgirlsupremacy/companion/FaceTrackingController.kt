@@ -58,6 +58,8 @@ class FaceTrackingController(
     @Volatile private var inputFrameWidth = 640
     @Volatile private var inputFrameHeight = 480
     private var lastPoseLogAtMs = 0L
+    private var trackingFpsWindowStartMs = 0L
+    private var trackingResultsInWindow = 0
     private var lastTimestampMs = 0L
 
     fun start() {
@@ -84,7 +86,10 @@ class FaceTrackingController(
                     .setOutputFacialTransformationMatrixes(true)
                     .setResultListener { result, input ->
                         try {
-                            if (!stopped) publishTracking(result.toTrackingData())
+                            if (!stopped) {
+                                publishTracking(result.toTrackingData())
+                                recordTrackingResult()
+                            }
                         } catch (error: Exception) {
                             Log.e(TAG, "Could not map Face Landmarker result", error)
                             publishTracking(null)
@@ -205,6 +210,21 @@ class FaceTrackingController(
         neutralHeadRotation = null
         neutralLandmarkRotation = null
         onTracking(null)
+    }
+
+    /** Log the actual MediaPipe result cadence; requesting 60 Hz from CameraX
+     * does not guarantee that inference itself can sustain 60 results per second. */
+    private fun recordTrackingResult() {
+        val now = SystemClock.uptimeMillis()
+        if (trackingFpsWindowStartMs == 0L) trackingFpsWindowStartMs = now
+        trackingResultsInWindow++
+        val elapsed = now - trackingFpsWindowStartMs
+        if (elapsed >= 5_000L) {
+            val fps = trackingResultsInWindow * 1_000.0 / elapsed
+            Log.i(TAG, "Face tracking inference: %.1f FPS (MediaPipe callbacks)".format(fps))
+            trackingFpsWindowStartMs = now
+            trackingResultsInWindow = 0
+        }
     }
 
     /**
