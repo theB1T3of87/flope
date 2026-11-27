@@ -17,7 +17,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.framework.image.MPImage
-import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
@@ -29,10 +28,8 @@ import kotlin.math.atan2
 import kotlin.math.sqrt
 
 /**
- * Real-time Face Landmarker adapter.
- *
- * The input image is rotated to its upright sensor orientation but is NOT mirrored.
- * MediaPipe's Left/Right blendshapes describe the subject, and mirroring would swap them.
+ * Camera/MediaPipe adapter. All pose and expression conversion is performed here;
+ * the Cubism renderer only receives normalized, already-smoothed parameter values.
  */
 class FaceTrackingController(
     private val context: Context,
@@ -40,43 +37,36 @@ class FaceTrackingController(
     private val onTracking: (FaceTrackingData?) -> Unit,
     private val onDiagnostics: (faceDetected: Boolean, fps: Float) -> Unit = { _, _ -> },
 ) {
-    private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val mainExecutor = ContextCompat.getMainExecutor(context)
     private val inferenceInFlight = AtomicBoolean(false)
+    private val settings = Settings(context)
 
     @Volatile private var stopped = false
     @Volatile private var landmarker: FaceLandmarker? = null
     @Volatile private var cameraProvider: ProcessCameraProvider? = null
-    @Volatile private var smoothedTrackingData: FaceTrackingData? = null
+    @Volatile private var smoothed: FaceTrackingData? = null
     @Volatile private var lastFaceAtMs = 0L
-    // Reference pose captured from the first valid face frame; tracking is relative to it.
-    @Volatile private var neutralHeadRotation: FloatArray? = null
-    @Volatile private var neutralLandmarkRotation: FloatArray? = null
-    @Volatile private var inputFrameWidth = 640
-    @Volatile private var inputFrameHeight = 480
-    private var lastPoseLogAtMs = 0L
+
+    private var neutralRotation: FloatArray? = null
+    private var calibrationRevision = settings.calibrationRevision
     private var lastTimestampMs = 0L
-    private val trackingSettings = Settings(context)
-    private var calibrationRevision = trackingSettings.calibrationRevision
     private var fpsWindowStartMs = 0L
     private var fpsFrames = 0
-    private var measuredFps = 0f
+    private var fps = 0f
 
     fun start() {
-        if (stopped || ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            publishTracking(null)
+        if (stopped) return
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            publish(null)
             return
         }
 
         val providerFuture = ProcessCameraProvider.getInstance(context)
-        cameraExecutor.execute {
+        executor.execute {
             try {
                 val options = FaceLandmarker.FaceLandmarkerOptions.builder()
-                    .setBaseOptions(
-                        BaseOptions.builder()
-                            .setModelAssetPath("face_landmarker.task")
-                            .build(),
-                    )
+                    .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").build())
                     .setRunningMode(RunningMode.LIVE_STREAM)
                     .setNumFaces(1)
                     .setMinFaceDetectionConfidence(0.55f)
@@ -86,19 +76,19 @@ class FaceTrackingController(
                     .setOutputFacialTransformationMatrixes(true)
                     .setResultListener { result, input ->
                         try {
-                            if (!stopped) publishTracking(result.toTrackingData())
+                            if (!stopped) publish(mapResult(result))
                         } catch (error: Exception) {
-                            Log.e(TAG, "Could not map Face Landmarker result", error)
-                            publishTracking(null)
+                            Log.e(TAG, "MediaPipe result mapping failed", error)
+                            publish(null)
                         } finally {
                             input.close()
                             inferenceInFlight.set(false)
                         }
                     }
                     .setErrorListener { error ->
-                        Log.e(TAG, "Face Landmarker failed", error)
+                        Log.e(TAG, "MediaPipe inference failed", error)
                         inferenceInFlight.set(false)
-                        if (!stopped) publishTracking(null)
+                        if (!stopped) publish(null)
                     }
                     .build()
 
@@ -108,39 +98,32 @@ class FaceTrackingController(
                     return@execute
                 }
                 landmarker = created
-
                 providerFuture.addListener({
                     if (stopped) return@addListener
                     try {
                         val provider = providerFuture.get()
                         cameraProvider = provider
-                        // Pin CameraX's target to the current display orientation. CameraX
-                        // reports the remaining sensor-to-target rotation in ImageInfo.
                         @Suppress("DEPRECATION")
-                        val targetRotation = (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                        val rotation = (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
                             .defaultDisplay.rotation
                         val analysis = ImageAnalysis.Builder()
-                            .setTargetRotation(targetRotation)
+                            .setTargetRotation(rotation)
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                             .setTargetResolution(android.util.Size(640, 480))
                             .build()
-                        analysis.setAnalyzer(cameraExecutor, ::analyze)
+                        analysis.setAnalyzer(executor, ::analyze)
                         provider.unbindAll()
-                        provider.bindToLifecycle(
-                            lifecycleOwner,
-                            CameraSelector.DEFAULT_FRONT_CAMERA,
-                            analysis,
-                        )
-                        Log.i(TAG, "CameraX bound: front camera, targetRotation=$targetRotation, format=RGBA_8888")
+                        provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
+                        Log.i(TAG, "Front camera bound; rotation=$rotation")
                     } catch (error: Exception) {
-                        Log.e(TAG, "Could not bind front camera", error)
-                        publishTracking(null)
+                        Log.e(TAG, "CameraX binding failed", error)
+                        publish(null)
                     }
                 }, mainExecutor)
             } catch (error: Exception) {
-                Log.e(TAG, "Could not initialize Face Landmarker", error)
-                mainExecutor.execute { if (!stopped) publishTracking(null) }
+                Log.e(TAG, "Face Landmarker initialization failed", error)
+                mainExecutor.execute { if (!stopped) publish(null) }
             }
         }
     }
@@ -150,31 +133,25 @@ class FaceTrackingController(
             proxy.close()
             return
         }
-        var mpImage: MPImage? = null
+        var image: MPImage? = null
         try {
-            val bitmap = proxy.toUprightBitmap()
-            inputFrameWidth = bitmap.width
-            inputFrameHeight = bitmap.height
-            mpImage = BitmapImageBuilder(bitmap).build()
-            val now = SystemClock.uptimeMillis()
-            val timestamp = maxOf(now, lastTimestampMs + 1L)
+            image = BitmapImageBuilder(proxy.toUprightBitmap()).build()
+            val timestamp = maxOf(SystemClock.uptimeMillis(), lastTimestampMs + 1L)
             lastTimestampMs = timestamp
-            val activeLandmarker = landmarker
-            if (activeLandmarker == null) {
+            val active = landmarker
+            if (active == null) {
+                image.close()
+                image = null
                 inferenceInFlight.set(false)
-                mpImage.close()
-                mpImage = null
-                publishTracking(null)
             } else {
-                activeLandmarker.detectAsync(mpImage, timestamp)
-                // The result listener closes the MPImage when asynchronous inference completes.
-                mpImage = null
+                active.detectAsync(image, timestamp)
+                image = null // result callback owns the MPImage from here
             }
         } catch (error: Exception) {
-            Log.e(TAG, "Could not submit camera frame", error)
-            mpImage?.close()
+            Log.e(TAG, "Camera frame submission failed", error)
+            image?.close()
             inferenceInFlight.set(false)
-            publishTracking(null)
+            publish(null)
         } finally {
             proxy.close()
         }
@@ -187,348 +164,169 @@ class FaceTrackingController(
         cameraProvider = null
         landmarker?.close()
         landmarker = null
-        cameraExecutor.shutdown()
-        smoothedTrackingData = null
+        executor.shutdown()
+        smoothed = null
         lastFaceAtMs = 0L
-        neutralHeadRotation = null
-        neutralLandmarkRotation = null
+        neutralRotation = null
+        onDiagnostics(false, 0f)
         onTracking(null)
     }
 
-    /**
-     * Keep the native tracking switch active through short detector dropouts. Otherwise
-     * Cubism's idle motion starts moving the head as soon as one frame is missed.
-     */
     @Synchronized
-    private fun publishTracking(data: FaceTrackingData?) {
+    private fun publish(data: FaceTrackingData?) {
         val now = SystemClock.uptimeMillis()
+        fpsFrames++
+        if (fpsWindowStartMs == 0L) fpsWindowStartMs = now
+        if (now - fpsWindowStartMs >= 1_000L) {
+            fps = fpsFrames * 1_000f / (now - fpsWindowStartMs).coerceAtLeast(1L)
+            fpsFrames = 0
+            fpsWindowStartMs = now
+        }
+        onDiagnostics(data != null, fps)
+
         val target = if (data == null) {
-            val previous = smoothedTrackingData
+            val previous = smoothed
             if (previous != null && now - lastFaceAtMs < LOST_FACE_HOLD_MS) {
                 onTracking(previous)
                 return
             }
-            // Neutral-but-enabled data prevents idle animation from taking control while
-            // the camera and Face Landmarker are still running but no face is detected.
             FaceTrackingData.NEUTRAL
         } else {
             lastFaceAtMs = now
             data
         }
 
-        fpsFrames++
-        if (fpsWindowStartMs == 0L) fpsWindowStartMs = now
-        if (now - fpsWindowStartMs >= 1_000L) {
-            measuredFps = fpsFrames * 1_000f / (now - fpsWindowStartMs).coerceAtLeast(1L)
-            fpsFrames = 0
-            fpsWindowStartMs = now
-        }
-        onDiagnostics(data != null, measuredFps)
-
-        val smoothing = trackingSettings.trackingSmoothing
-        val previous = smoothedTrackingData
+        val previous = smoothed
+        val amount = settings.trackingSmoothing
         val filtered = if (previous == null) target else FaceTrackingData(
-            angleX = lerp(previous.angleX, target.angleX, smoothing),
-            angleY = lerp(previous.angleY, target.angleY, smoothing),
-            angleZ = lerp(previous.angleZ, target.angleZ, smoothing),
+            angleX = mix(previous.angleX, target.angleX, amount),
+            angleY = mix(previous.angleY, target.angleY, amount),
+            angleZ = mix(previous.angleZ, target.angleZ, amount),
             eyeLOpen = smoothEye(previous.eyeLOpen, target.eyeLOpen),
             eyeROpen = smoothEye(previous.eyeROpen, target.eyeROpen),
-            mouthForm = lerp(previous.mouthForm, target.mouthForm, smoothing),
-            mouthOpen = lerp(previous.mouthOpen, target.mouthOpen, smoothing),
-            gazeX = lerp(previous.gazeX, target.gazeX, smoothing),
-            gazeY = lerp(previous.gazeY, target.gazeY, smoothing),
+            mouthForm = mix(previous.mouthForm, target.mouthForm, amount),
+            mouthOpen = mix(previous.mouthOpen, target.mouthOpen, amount),
+            gazeX = mix(previous.gazeX, target.gazeX, amount),
+            gazeY = mix(previous.gazeY, target.gazeY, amount),
         )
-        smoothedTrackingData = filtered
+        smoothed = filtered
         onTracking(filtered)
     }
 
-    private fun smoothEye(previous: Float, target: Float): Float {
-        // Close quickly for a real blink, reopen smoothly, and ignore tiny score changes.
-        val stableTarget = if (target > 0.94f) 1f else target.coerceIn(0f, 1f)
-        val amount = if (stableTarget < previous) 0.78f else 0.46f
-        return lerp(previous, stableTarget, amount)
-    }
-
-    private fun lerp(from: Float, to: Float, amount: Float): Float =
-        from + (to - from) * amount
-
-    private fun ImageProxy.toUprightBitmap(): Bitmap {
-        val plane = planes.first()
-        val buffer = plane.buffer
-        val width = width
-        val height = height
-        val rowStride = plane.rowStride
-        val pixelStride = plane.pixelStride
-        val pixels = IntArray(width * height)
-
-        for (y in 0 until height) {
-            val rowOffset = y * rowStride
-            for (x in 0 until width) {
-                val offset = rowOffset + x * pixelStride
-                val red = buffer.get(offset).toInt() and 0xFF
-                val green = buffer.get(offset + 1).toInt() and 0xFF
-                val blue = buffer.get(offset + 2).toInt() and 0xFF
-                val alpha = buffer.get(offset + 3).toInt() and 0xFF
-                pixels[y * width + x] = Color.argb(alpha, red, green, blue)
-            }
+    private fun mapResult(result: FaceLandmarkerResult): FaceTrackingData? {
+        val revision = settings.calibrationRevision
+        if (revision != calibrationRevision) {
+            neutralRotation = null
+            smoothed = null
+            calibrationRevision = revision
+            Log.i(TAG, "Neutral pose calibration reset")
         }
+        if (result.faceLandmarks().isEmpty()) return null
 
-        val source = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        source.setPixels(pixels, 0, width, 0, 0, width, height)
-        val rotation = imageInfo.rotationDegrees
-        if (rotation == 0) return source
+        val scores = result.faceBlendshapes().orElse(emptyList())
+            .firstOrNull().orEmpty().associate { it.categoryName() to it.score() }
+        fun score(name: String) = (scores[name] ?: 0f).coerceIn(0f, 1f)
 
-        val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-        return Bitmap.createBitmap(source, 0, 0, width, height, matrix, true).also {
-            if (it !== source) source.recycle()
-        }
-    }
+        val matrix = result.facialTransformationMatrixes().orElse(emptyList()).firstOrNull()
+        val angles = matrix?.let(::relativeHeadAngles) ?: Triple(0f, 0f, 0f)
+        val sensitivity = settings.trackingSensitivity
 
-    private fun FaceLandmarkerResult.toTrackingData(): FaceTrackingData? {
-        val requestedCalibration = trackingSettings.calibrationRevision
-        if (requestedCalibration != calibrationRevision) {
-            neutralHeadRotation = null
-            neutralLandmarkRotation = null
-            calibrationRevision = requestedCalibration
-            smoothedTrackingData = null
-            Log.i(TAG, "Neutral face pose recalibrated")
-        }
-        val detectedFaces = faceLandmarks()
-        if (detectedFaces.isEmpty()) {
-            val now = SystemClock.uptimeMillis()
-            if (now - lastPoseLogAtMs >= DIAGNOSTIC_LOG_INTERVAL_MS) {
-                Log.w(TAG, "MediaPipe callback has no face landmarks")
-                lastPoseLogAtMs = now
-            }
-            return null
-        }
-
-        val categories = faceBlendshapes().orElse(emptyList()).firstOrNull().orEmpty()
-        val scores = categories.associate { it.categoryName() to it.score() }
-        fun score(name: String): Float = (scores[name] ?: 0f).coerceIn(0f, 1f)
-
-        val landmarks = detectedFaces.first()
-        val matrices = facialTransformationMatrixes().orElse(emptyList())
-        val matrix = matrices.firstOrNull()
-        val matrixAngles = matrix?.toHeadAngles()
-        // The 4x4 pose matrix is the preferred signal. If the optional matrix is
-        // absent/invalid, build a face-local 3D basis from stable mesh landmarks.
-        val landmarkAngles = if (matrixAngles == null) landmarks.toHeadAnglesFromLandmarks() else null
-        val (angleX, angleY, angleZ) = matrixAngles ?: landmarkAngles ?: Triple(0f, 0f, 0f)
-        val poseSource = when {
-            matrixAngles != null -> "matrix"
-            landmarkAngles != null -> "landmarks-fallback"
-            else -> "none"
-        }
-        val now = SystemClock.uptimeMillis()
-        if (now - lastPoseLogAtMs >= DIAGNOSTIC_LOG_INTERVAL_MS) {
-            Log.i(TAG, "MediaPipe pose source=$poseSource, matrixSize=${matrix?.size ?: 0}, angles=($angleX,$angleY,$angleZ), landmarks=${landmarks.size}, blendshapes=${categories.size}")
-            if (matrix != null) Log.d(TAG, "MediaPipe 4x4 column-major=${matrix.contentToString()}")
-            lastPoseLogAtMs = now
-        }
-
-        val blinkLeft = score("eyeBlinkLeft")
-        val blinkRight = score("eyeBlinkRight")
-        val eyeLOpen = (1f - ((blinkLeft - BLINK_DEAD_ZONE) / BLINK_RESPONSE_RANGE))
-            .coerceIn(0f, 1f)
-        val eyeROpen = (1f - ((blinkRight - BLINK_DEAD_ZONE) / BLINK_RESPONSE_RANGE))
-            .coerceIn(0f, 1f)
-
-        val jawOpen = score("jawOpen")
-        val mouthOpen = ((jawOpen - JAW_DEAD_ZONE) / JAW_RESPONSE_RANGE)
-            .coerceIn(0f, 1f)
+        val blinkL = score("eyeBlinkLeft")
+        val blinkR = score("eyeBlinkRight")
+        val eyeL = (1f - (blinkL - 0.10f) / 0.62f).coerceIn(0f, 1f)
+        val eyeR = (1f - (blinkR - 0.10f) / 0.62f).coerceIn(0f, 1f)
+        val mouthOpen = ((score("jawOpen") - 0.035f) / 0.45f).coerceIn(0f, 1f)
         val smile = score("mouthSmileLeft") + score("mouthSmileRight")
         val frown = score("mouthFrownLeft") + score("mouthFrownRight")
         val mouthForm = (smile - frown).coerceIn(-1f, 1f)
 
-        // MediaPipe's Left/Right labels are subject-relative. Convert horizontal gaze
-        // to the viewer's screen axis expected by Cubism's ParamEyeBallX.
-        val gazeTowardSubjectRight = (score("eyeLookInLeft") + score("eyeLookOutRight")) * 0.5f
-        val gazeTowardSubjectLeft = (score("eyeLookOutLeft") + score("eyeLookInRight")) * 0.5f
-        val gazeX = ((gazeTowardSubjectLeft - gazeTowardSubjectRight) * 1.8f).coerceIn(-1f, 1f)
-        val gazeY = (
-            (score("eyeLookUpLeft") + score("eyeLookUpRight")) -
-                (score("eyeLookDownLeft") + score("eyeLookDownRight"))
-            ) * 0.9f
-        val sensitivity = trackingSettings.trackingSensitivity
+        // Blendshape names are subject-relative; this remaps them to the Cubism screen axis.
+        val gazeRight = (score("eyeLookInLeft") + score("eyeLookOutRight")) * 0.5f
+        val gazeLeft = (score("eyeLookOutLeft") + score("eyeLookInRight")) * 0.5f
+        val gazeX = ((gazeLeft - gazeRight) * 1.8f).coerceIn(-1f, 1f)
+        val gazeY = ((score("eyeLookUpLeft") + score("eyeLookUpRight")) -
+            (score("eyeLookDownLeft") + score("eyeLookDownRight"))) * 0.9f
+
         return FaceTrackingData(
-            angleX = (angleX * sensitivity).coerceIn(-30f, 30f),
-            angleY = (angleY * sensitivity).coerceIn(-25f, 25f),
-            angleZ = (angleZ * sensitivity).coerceIn(-30f, 30f),
-            eyeLOpen = eyeLOpen,
-            eyeROpen = eyeROpen,
+            angleX = (angles.first * sensitivity).coerceIn(-30f, 30f),
+            angleY = (angles.second * sensitivity).coerceIn(-25f, 25f),
+            angleZ = (angles.third * sensitivity).coerceIn(-30f, 30f),
+            eyeLOpen = eyeL,
+            eyeROpen = eyeR,
             mouthForm = mouthForm,
             mouthOpen = mouthOpen,
-            gazeX = gazeX.coerceIn(-1f, 1f),
+            gazeX = gazeX,
             gazeY = gazeY.coerceIn(-1f, 1f),
         )
     }
 
-    /**
-     * MediaPipe's Java FaceLandmarkerResult documents this as a flat column-major
-     * 4x4 matrix. Its upper-left 3x3 block maps the canonical face orientation
-     * to the detected face orientation.
-     *
-     * Capture the first valid orientation as the neutral pose, then extract the
-     * relative rotation. This removes a permanent head-angle offset caused by
-     * the user's natural resting pose and avoids treating the canonical model's
-     * coordinate alignment as a movement.
-     */
+    /** Convert MediaPipe's column-major 4x4 face transform to neutral-relative Euler angles. */
     @Synchronized
-    private fun FloatArray.toHeadAngles(): Triple<Float, Float, Float>? {
-        val current = toRotation3x3() ?: return null
-        val neutral = neutralHeadRotation
+    private fun relativeHeadAngles(matrix: FloatArray): Triple<Float, Float, Float>? {
+        if (matrix.size < 16 || (0..10).any { !matrix[it].isFinite() }) return null
+        val sx = sqrt(matrix[0] * matrix[0] + matrix[1] * matrix[1] + matrix[2] * matrix[2])
+        val sy = sqrt(matrix[4] * matrix[4] + matrix[5] * matrix[5] + matrix[6] * matrix[6])
+        val sz = sqrt(matrix[8] * matrix[8] + matrix[9] * matrix[9] + matrix[10] * matrix[10])
+        if (minOf(sx, sy, sz) < 1e-6f) return null
+
+        val current = floatArrayOf(
+            matrix[0] / sx, matrix[4] / sy, matrix[8] / sz,
+            matrix[1] / sx, matrix[5] / sy, matrix[9] / sz,
+            matrix[2] / sx, matrix[6] / sy, matrix[10] / sz,
+        )
+        val neutral = neutralRotation
         if (neutral == null) {
-            neutralHeadRotation = current
+            neutralRotation = current
             return Triple(0f, 0f, 0f)
         }
-        return relativeRotationToHeadAngles(current, neutral)
-    }
 
-    /**
-     * Fallback pose estimator used only when MediaPipe does not provide a valid
-     * facialTransformationMatrix. It reconstructs the face-local axes from the
-     * 3D landmarks (eye corners, forehead and chin), then uses the same neutral-
-     * relative rotation and Cubism axis mapping as the official matrix path.
-     *
-     * NormalizedLandmark.z is scaled like image x and smaller values are nearer
-     * the camera; negate it to use a face-front-positive local Z axis.
-     */
-    @Synchronized
-    private fun List<NormalizedLandmark>.toHeadAnglesFromLandmarks(): Triple<Float, Float, Float>? {
-        val current = toFaceRotation3x3() ?: return null
-        val neutral = neutralLandmarkRotation
-        if (neutral == null) {
-            neutralLandmarkRotation = current
-            return Triple(0f, 0f, 0f)
-        }
-        return relativeRotationToHeadAngles(current, neutral)
-    }
-
-    private fun relativeRotationToHeadAngles(
-        current: FloatArray,
-        neutral: FloatArray,
-    ): Triple<Float, Float, Float> {
-        // Both matrices are row-major 3x3 rotations. The relative camera-space
-        // pose is current * inverse(neutral), and inverse(neutral) = transpose.
+        // Rrelative = Rcurrent * transpose(Rneutral).
         val relative = FloatArray(9)
-        for (row in 0..2) {
-            for (column in 0..2) {
-                var value = 0f
-                for (k in 0..2) {
-                    value += current[row * 3 + k] * neutral[column * 3 + k]
-                }
-                relative[row * 3 + column] = value
-            }
+        for (row in 0..2) for (column in 0..2) {
+            var sum = 0f
+            for (k in 0..2) sum += current[row * 3 + k] * neutral[column * 3 + k]
+            relative[row * 3 + column] = sum
         }
-
-        // Decompose R = Rz(roll) * Ry(yaw) * Rx(pitch).
-        val r00 = relative[0]
-        val r10 = relative[3]
-        val r20 = relative[6]
-        val r21 = relative[7]
-        val r22 = relative[8]
-
-        val yaw = atan2(-r20, sqrt(r00 * r00 + r10 * r10))
-        val pitch = atan2(r21, r22)
-        val roll = atan2(r10, r00)
-        val radiansToDegrees = 180f / Math.PI.toFloat()
-
-        // MediaPipe canonical face front is +Z. Positive Y yaw points the nose
-        // toward +X (screen-right), matching Cubism's positive ParamAngleX.
-        val angleX = (yaw * radiansToDegrees * 1.35f).coerceIn(-30f, 30f)
-        // Positive X pitch points the face downward in the right-handed basis,
-        // while Cubism positive ParamAngleY means looking upward.
-        val angleY = (-pitch * radiansToDegrees * 1.30f).coerceIn(-25f, 25f)
-        // Positive Z roll is counter-clockwise in Y-up space; Cubism positive
-        // ParamAngleZ is a clockwise screen-right tilt.
-        val angleZ = (-roll * radiansToDegrees * 1.15f).coerceIn(-30f, 30f)
-        return Triple(angleX, angleY, angleZ)
-    }
-
-    /**
-     * Estimate a face-oriented rotation basis from MediaPipe's normalized 3D
-     * mesh. We use pixel-scaled coordinates because x/z use image-width units,
-     * while y is normalized by image height.
-     */
-    private fun List<NormalizedLandmark>.toFaceRotation3x3(): FloatArray? {
-        if (size <= 263) return null
-
-        fun point(index: Int): FloatArray {
-            val landmark = get(index)
-            return floatArrayOf(
-                landmark.x() * inputFrameWidth,
-                -landmark.y() * inputFrameHeight,
-                -landmark.z() * inputFrameWidth,
-            )
-        }
-
-        fun subtract(a: FloatArray, b: FloatArray) =
-            floatArrayOf(a[0] - b[0], a[1] - b[1], a[2] - b[2])
-
-        fun dot(a: FloatArray, b: FloatArray) =
-            a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-        fun normalize(value: FloatArray): FloatArray? {
-            val length = sqrt(dot(value, value))
-            if (!length.isFinite() || length < 1e-5f) return null
-            return floatArrayOf(value[0] / length, value[1] / length, value[2] / length)
-        }
-
-        fun cross(a: FloatArray, b: FloatArray) = floatArrayOf(
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        )
-
-        // 33 and 263 are the outer eye corners. 10 and 152 are forehead and chin.
-        val right = normalize(subtract(point(263), point(33))) ?: return null
-        val upRaw = subtract(point(10), point(152))
-        val upOrthogonal = floatArrayOf(
-            upRaw[0] - right[0] * dot(upRaw, right),
-            upRaw[1] - right[1] * dot(upRaw, right),
-            upRaw[2] - right[2] * dot(upRaw, right),
-        )
-        val up = normalize(upOrthogonal) ?: return null
-        val forward = normalize(cross(right, up)) ?: return null
-        val correctedUp = normalize(cross(forward, right)) ?: return null
-
-        // Row-major matrix with the face's right, up and forward axes as columns.
-        return floatArrayOf(
-            right[0], correctedUp[0], forward[0],
-            right[1], correctedUp[1], forward[1],
-            right[2], correctedUp[2], forward[2],
+        val yaw = atan2(-relative[6], sqrt(relative[0] * relative[0] + relative[3] * relative[3]))
+        val pitch = atan2(relative[7], relative[8])
+        val roll = atan2(relative[3], relative[0])
+        val degrees = 180f / Math.PI.toFloat()
+        return Triple(
+            (yaw * degrees * 1.35f).coerceIn(-30f, 30f),
+            (-pitch * degrees * 1.30f).coerceIn(-25f, 25f),
+            (-roll * degrees * 1.15f).coerceIn(-30f, 30f),
         )
     }
 
-    /**
-     * Normalize the three basis columns before Euler extraction. MediaPipe's
-     * facial transform may include scale; scale must not be mistaken for pose.
-     * Returned values are row-major 3x3, despite the source being column-major.
-     */
-    private fun FloatArray.toRotation3x3(): FloatArray? {
-        if (size < 16 || (0..10).any { !this[it].isFinite() }) return null
+    private fun smoothEye(previous: Float, target: Float): Float {
+        val value = target.coerceIn(0f, 1f)
+        return mix(previous, value, if (value < previous) 0.78f else settings.trackingSmoothing)
+    }
 
-        val scaleX = sqrt(this[0] * this[0] + this[1] * this[1] + this[2] * this[2])
-        val scaleY = sqrt(this[4] * this[4] + this[5] * this[5] + this[6] * this[6])
-        val scaleZ = sqrt(this[8] * this[8] + this[9] * this[9] + this[10] * this[10])
-        if (scaleX < 1e-6f || scaleY < 1e-6f || scaleZ < 1e-6f) return null
+    private fun mix(from: Float, to: Float, amount: Float) = from + (to - from) * amount
 
-        val c0x = this[0] / scaleX
-        val c0y = this[1] / scaleX
-        val c0z = this[2] / scaleX
-        val c1x = this[4] / scaleY
-        val c1y = this[5] / scaleY
-        val c1z = this[6] / scaleY
-        val c2x = this[8] / scaleZ
-        val c2y = this[9] / scaleZ
-        val c2z = this[10] / scaleZ
-
-        return floatArrayOf(
-            c0x, c1x, c2x,
-            c0y, c1y, c2y,
-            c0z, c1z, c2z,
-        )
+    private fun ImageProxy.toUprightBitmap(): Bitmap {
+        val plane = planes.first()
+        val buffer = plane.buffer
+        val w = width
+        val h = height
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val offset = y * plane.rowStride + x * plane.pixelStride
+            val r = buffer.get(offset).toInt() and 0xFF
+            val g = buffer.get(offset + 1).toInt() and 0xFF
+            val b = buffer.get(offset + 2).toInt() and 0xFF
+            val a = buffer.get(offset + 3).toInt() and 0xFF
+            pixels[y * w + x] = Color.argb(a, r, g, b)
+        }
+        val source = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        source.setPixels(pixels, 0, w, 0, 0, w, h)
+        val degrees = imageInfo.rotationDegrees
+        if (degrees == 0) return source
+        val transform = Matrix().apply { postRotate(degrees.toFloat()) }
+        return Bitmap.createBitmap(source, 0, 0, w, h, transform, true).also {
+            if (it !== source) source.recycle()
+        }
     }
 
     data class FaceTrackingData(
@@ -543,28 +341,13 @@ class FaceTrackingController(
         val gazeY: Float,
     ) {
         companion object {
-            val NEUTRAL = FaceTrackingData(
-                angleX = 0f,
-                angleY = 0f,
-                angleZ = 0f,
-                eyeLOpen = 1f,
-                eyeROpen = 1f,
-                mouthForm = 0f,
-                mouthOpen = 0f,
-                gazeX = 0f,
-                gazeY = 0f,
-            )
+            val NEUTRAL = FaceTrackingData(0f, 0f, 0f, 1f, 1f, 0f, 0f, 0f, 0f)
         }
     }
 
     companion object {
         private const val TAG = "VTuberFaceTracking"
-        private const val LOST_FACE_HOLD_MS = 650L
-        private const val DIAGNOSTIC_LOG_INTERVAL_MS = 1_000L
-        private const val BLINK_DEAD_ZONE = 0.10f
-        private const val BLINK_RESPONSE_RANGE = 0.62f
-        private const val JAW_DEAD_ZONE = 0.035f
-        private const val JAW_RESPONSE_RANGE = 0.45f
+        private const val LOST_FACE_HOLD_MS = 400L
     }
 }
 
