@@ -22,6 +22,9 @@ android {
 
     buildTypes {
         release {
+            // Temporary test signing keeps the release variant installable for device validation.
+            // Replace with the owner's private release keystore before public distribution.
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }

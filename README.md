@@ -7,14 +7,13 @@ An Android Live2D VTuber companion that renders an imported Cubism model in a fl
 - Native Live2D Cubism rendering through the Cubism SDK for Native 5 R5.
 - Import and switch between user-provided `.model3.json` models.
 - Floating overlay with touch interactions, movement, animations and expressions.
-- Optional front-camera face tracking using **Google MediaPipe Tasks Vision Face Landmarker**.
+- Optional front-camera face tracking using **Google MediaPipe Tasks Vision Face Landmarker**, with a live parameter inspector, calibration, sensitivity and smoothing controls.
 - Local face processing; camera frames are not saved or uploaded by the app.
 
 ## Face tracking
 
 The active implementation is `app/src/main/java/com/foxgirlsupremacy/companion/FaceTrackingController.kt`. It uses CameraX ImageAnalysis and MediaPipe Face Landmarker in LIVE_STREAM mode. It maps facial transformation matrix angles, eye-blink blendshapes, eye gaze, jaw opening and smile/frown blendshapes into conventional Cubism parameters.
 
-The separate `tracking-integration/` directory contains an experimental MNN-based integration payload. It is not the active tracking path currently started by `OverlayService`.
 
 See [docs/FACE_TRACKING.md](docs/FACE_TRACKING.md) for the active pipeline and parameter mapping.
 

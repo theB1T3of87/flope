@@ -83,6 +83,9 @@ class MainActivity : AppCompatActivity() {
         reactionsSwitch = findViewById(R.id.switch_reactions)
         wanderSwitch = findViewById(R.id.switch_wander)
         faceTrackingSwitch = findViewById(R.id.switch_face_tracking)
+        findViewById<MaterialButton>(R.id.button_face_parameters).setOnClickListener {
+            startActivity(Intent(this, FaceTrackingSettingsActivity::class.java))
+        }
         modelGroup = findViewById(R.id.model_group)
         menuColorGroup = findViewById(R.id.menu_color_group)
         findViewById<MaterialButton>(R.id.button_import).setOnClickListener {

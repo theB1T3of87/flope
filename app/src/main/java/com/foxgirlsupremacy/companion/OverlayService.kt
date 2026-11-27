@@ -52,6 +52,7 @@ class OverlayService : LifecycleService(), SharedPreferences.OnSharedPreferenceC
     private var userInteracting = false
     private var spriteWidthPx = 0
     private var spriteHeightPx = 0
+    private var lastDiagnosticsWriteAtMs = 0L
 
     private val tick = object : Runnable {
         override fun run() {
@@ -292,11 +293,43 @@ class OverlayService : LifecycleService(), SharedPreferences.OnSharedPreferenceC
         val liveRenderer = renderer as? Live2DRenderer
         if (!settings.faceTrackingEnabled || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED || liveRenderer == null) {
             liveRenderer?.setFaceTrackingData(null)
+            getSharedPreferences(FaceTrackingDiagnostics.PREFS, MODE_PRIVATE).edit()
+                .putBoolean(FaceTrackingDiagnostics.ENABLED, false)
+                .putBoolean(FaceTrackingDiagnostics.FACE_DETECTED, false)
+                .putFloat(FaceTrackingDiagnostics.FPS, 0f)
+                .apply()
             return
         }
-        faceTrackingController = FaceTrackingController(this, this) { data ->
-            liveRenderer.setFaceTrackingData(data)
-        }.also { it.start() }
+        faceTrackingController = FaceTrackingController(
+            this,
+            this,
+            onTracking = { data ->
+                liveRenderer.setFaceTrackingData(data)
+                if (SystemClock.uptimeMillis() - lastDiagnosticsWriteAtMs >= 150L) {
+                    lastDiagnosticsWriteAtMs = SystemClock.uptimeMillis()
+                    val snapshot = data ?: FaceTrackingData.NEUTRAL
+                    getSharedPreferences(FaceTrackingDiagnostics.PREFS, MODE_PRIVATE).edit()
+                        .putFloat(FaceTrackingDiagnostics.ANGLE_X, snapshot.angleX)
+                        .putFloat(FaceTrackingDiagnostics.ANGLE_Y, snapshot.angleY)
+                        .putFloat(FaceTrackingDiagnostics.ANGLE_Z, snapshot.angleZ)
+                        .putFloat(FaceTrackingDiagnostics.BODY_ANGLE_X, snapshot.angleX * 0.30f)
+                        .putFloat(FaceTrackingDiagnostics.EYE_L, snapshot.eyeLOpen)
+                        .putFloat(FaceTrackingDiagnostics.EYE_R, snapshot.eyeROpen)
+                        .putFloat(FaceTrackingDiagnostics.GAZE_X, snapshot.gazeX)
+                        .putFloat(FaceTrackingDiagnostics.GAZE_Y, snapshot.gazeY)
+                        .putFloat(FaceTrackingDiagnostics.MOUTH_OPEN, snapshot.mouthOpen)
+                        .putFloat(FaceTrackingDiagnostics.MOUTH_FORM, snapshot.mouthForm)
+                        .putBoolean(FaceTrackingDiagnostics.ENABLED, true)
+                        .apply()
+                }
+            },
+            onDiagnostics = { detected, currentFps ->
+                getSharedPreferences(FaceTrackingDiagnostics.PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(FaceTrackingDiagnostics.FACE_DETECTED, detected)
+                    .putFloat(FaceTrackingDiagnostics.FPS, currentFps)
+                    .apply()
+            },
+        ).also { it.start() }
     }
 
     private fun applySettings() {

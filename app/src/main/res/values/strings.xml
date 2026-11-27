@@ -30,6 +30,7 @@
     <string name="switch_animations">Animations</string>
     <string name="switch_animations_sub">Idle breathing</string>
     <string name="switch_face_tracking">Face tracking</string>
+    <string name="face_tracking_parameters">Inspect tracking parameters</string>
     <string name="switch_face_tracking_sub">They follow your head and eye movements using the front camera</string>
     <string name="switch_wander">Wandering</string>
     <string name="switch_wander_sub">They move around near the bottom of the screen</string>

@@ -28,6 +28,18 @@ class Settings(context: Context) {
         get() = prefs.getBoolean(KEY_FACE_TRACKING, false)
         set(value) = prefs.edit().putBoolean(KEY_FACE_TRACKING, value).apply()
 
+    var trackingSensitivity: Float
+        get() = prefs.getFloat(KEY_TRACKING_SENSITIVITY, 1.0f).coerceIn(0.5f, 2.0f)
+        set(value) = prefs.edit().putFloat(KEY_TRACKING_SENSITIVITY, value.coerceIn(0.5f, 2.0f)).apply()
+
+    var trackingSmoothing: Float
+        get() = prefs.getFloat(KEY_TRACKING_SMOOTHING, 0.42f).coerceIn(0.1f, 0.9f)
+        set(value) = prefs.edit().putFloat(KEY_TRACKING_SMOOTHING, value.coerceIn(0.1f, 0.9f)).apply()
+
+    var calibrationRevision: Int
+        get() = prefs.getInt(KEY_TRACKING_CALIBRATION_REVISION, 0)
+        set(value) = prefs.edit().putInt(KEY_TRACKING_CALIBRATION_REVISION, value).apply()
+
     var wanderEnabled: Boolean
         get() = prefs.getBoolean(KEY_WANDER, true)
         set(value) = prefs.edit().putBoolean(KEY_WANDER, value).apply()
@@ -73,6 +85,9 @@ class Settings(context: Context) {
         const val KEY_ANIMATIONS = "animations_enabled"
         const val KEY_WANDER = "wander_enabled"
         const val KEY_FACE_TRACKING = "face_tracking_enabled"
+        const val KEY_TRACKING_SENSITIVITY = "face_tracking_sensitivity"
+        const val KEY_TRACKING_SMOOTHING = "face_tracking_smoothing"
+        const val KEY_TRACKING_CALIBRATION_REVISION = "face_tracking_calibration_revision"
         const val KEY_MODEL = "model_id"
         const val KEY_MENU_COLOR = "menu_color"
         const val KEY_POS_X = "pos_x"
