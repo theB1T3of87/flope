@@ -14,7 +14,6 @@ An Android Live2D VTuber companion that renders an imported Cubism model in a fl
 
 The active implementation is `app/src/main/java/com/foxgirlsupremacy/companion/FaceTrackingController.kt`. It uses CameraX ImageAnalysis and MediaPipe Face Landmarker in LIVE_STREAM mode. It maps facial transformation matrix angles, eye-blink blendshapes, eye gaze, jaw opening and smile/frown blendshapes into conventional Cubism parameters.
 
-The separate `tracking-integration/` directory contains an experimental MNN-based integration payload. It is not the active tracking path currently started by `OverlayService`.
 
 See [docs/FACE_TRACKING.md](docs/FACE_TRACKING.md) for the active pipeline and parameter mapping.
 
