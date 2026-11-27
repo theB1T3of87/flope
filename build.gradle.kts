@@ -5,6 +5,8 @@ plugins {
 }
 
 // Shared SDK versions consumed by the upstream Groovy library modules.
-extra["compileSdkVersion"] = 36
-extra["minSdkVersion"] = 26
-extra["ndkVer"] = "28.2.13676358"
+allprojects {
+    extra["compileSdkVersion"] = 36
+    extra["minSdkVersion"] = 26
+    extra["ndkVer"] = "28.2.13676358"
+}
