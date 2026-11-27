@@ -56,6 +56,7 @@ class FaceTrackingSettingsActivity : AppCompatActivity() {
         parameter(root, "ParamAngleX", FaceTrackingDiagnostics.ANGLE_X, "Rotação esquerda / direita")
         parameter(root, "ParamAngleY", FaceTrackingDiagnostics.ANGLE_Y, "Rotação cima / baixo")
         parameter(root, "ParamAngleZ", FaceTrackingDiagnostics.ANGLE_Z, "Inclinação")
+        parameter(root, "ParamBodyAngleX", FaceTrackingDiagnostics.BODY_ANGLE_X, "Movimento secundário do corpo")
         section(root, "Olhos")
         parameter(root, "ParamEyeLOpen", FaceTrackingDiagnostics.EYE_L, "Abertura do olho esquerdo")
         parameter(root, "ParamEyeROpen", FaceTrackingDiagnostics.EYE_R, "Abertura do olho direito")
