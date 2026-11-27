@@ -312,6 +312,7 @@ class OverlayService : LifecycleService(), SharedPreferences.OnSharedPreferenceC
                         .putFloat(FaceTrackingDiagnostics.ANGLE_X, snapshot.angleX)
                         .putFloat(FaceTrackingDiagnostics.ANGLE_Y, snapshot.angleY)
                         .putFloat(FaceTrackingDiagnostics.ANGLE_Z, snapshot.angleZ)
+                        .putFloat(FaceTrackingDiagnostics.BODY_ANGLE_X, snapshot.angleX * 0.30f)
                         .putFloat(FaceTrackingDiagnostics.EYE_L, snapshot.eyeLOpen)
                         .putFloat(FaceTrackingDiagnostics.EYE_R, snapshot.eyeROpen)
                         .putFloat(FaceTrackingDiagnostics.GAZE_X, snapshot.gazeX)
