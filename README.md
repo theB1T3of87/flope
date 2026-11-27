@@ -7,7 +7,7 @@ An Android Live2D VTuber companion that renders an imported Cubism model in a fl
 - Native Live2D Cubism rendering through the Cubism SDK for Native 5 R5.
 - Import and switch between user-provided `.model3.json` models.
 - Floating overlay with touch interactions, movement, animations and expressions.
-- Optional front-camera face tracking using **Google MediaPipe Tasks Vision Face Landmarker**.
+- Optional front-camera face tracking using **Google MediaPipe Tasks Vision Face Landmarker**, with a live parameter inspector, calibration, sensitivity and smoothing controls.
 - Local face processing; camera frames are not saved or uploaded by the app.
 
 ## Face tracking
