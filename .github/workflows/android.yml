@@ -38,6 +38,9 @@ jobs:
           git -C third_party/VirtualFaceCapture-MNN fetch --depth 1 origin 066919cb53bcb055a2fd0225fd8442da29487b37
           git -C third_party/VirtualFaceCapture-MNN checkout --detach FETCH_HEAD
           test "$(git -C third_party/VirtualFaceCapture-MNN rev-parse HEAD)" = "066919cb53bcb055a2fd0225fd8442da29487b37"
+          git -C third_party/VirtualFaceCapture-MNN submodule update --init --recursive
+          git -C third_party/VirtualFaceCapture-MNN submodule status --recursive
+          test -f third_party/VirtualFaceCapture-MNN/ThirdParty/MNN/include/MNN/Interpreter.hpp
 
       - name: Build APK
         run: |
