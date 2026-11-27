@@ -210,7 +210,6 @@ class OverlayService : LifecycleService(), SharedPreferences.OnSharedPreferenceC
                 startY = settings.posY
             }
             else -> {
-
                 startX = (screen.x - spriteWidthPx) / 2
                 startY = screen.y - spriteHeightPx - bottomMarginPx()
             }
@@ -242,10 +241,23 @@ class OverlayService : LifecycleService(), SharedPreferences.OnSharedPreferenceC
 
     private fun createRenderer(): CharacterRenderer {
         val entry = Live2DModels.resolve(this, settings.modelId)
-            ?: return PlaceholderRenderer()
-        return Live2DRenderer(this, entry.dir, entry.jsonFile) {
-            handler.post { hideLoading() }
+        if (entry == null) {
+            getSharedPreferences(FaceTrackingDiagnostics.PREFS, MODE_PRIVATE).edit()
+                .putFloat(FaceTrackingDiagnostics.RENDER_FPS, 0f)
+                .apply()
+            return PlaceholderRenderer()
         }
+        return Live2DRenderer(
+            appContext = this,
+            modelDir = entry.dir,
+            modelJson = entry.jsonFile,
+            onReady = { handler.post { hideLoading() } },
+            onRenderFps = { currentFps ->
+                getSharedPreferences(FaceTrackingDiagnostics.PREFS, MODE_PRIVATE).edit()
+                    .putFloat(FaceTrackingDiagnostics.RENDER_FPS, currentFps)
+                    .apply()
+            },
+        )
     }
 
     private fun showLoading() {
@@ -532,12 +544,10 @@ class OverlayService : LifecycleService(), SharedPreferences.OnSharedPreferenceC
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (menuActive) {
-
                         radialMenuView?.highlightAt(event.rawX, event.rawY)
                         return true
                     }
                     if (petModeActive) {
-
                         caressAccum += hypot(event.rawX - lastCaressX, event.rawY - lastCaressY)
                         lastCaressX = event.rawX
                         lastCaressY = event.rawY
@@ -576,7 +586,6 @@ class OverlayService : LifecycleService(), SharedPreferences.OnSharedPreferenceC
                         return true
                     }
                     if (petModeActive) {
-
                         if (!longPressed) triggerCaress()
                         return true
                     }
@@ -584,7 +593,6 @@ class OverlayService : LifecycleService(), SharedPreferences.OnSharedPreferenceC
                         settings.savePosition(params.x, params.y)
                         controller.placeAt(params.x, params.y)
                     } else if (!longPressed && settings.reactionsEnabled) {
-
                         playForAction("PET") {
                             renderer.setState(CharacterState.PET)
                             v.postDelayed({ renderer.setState(CharacterState.IDLE) }, PET_MS)
