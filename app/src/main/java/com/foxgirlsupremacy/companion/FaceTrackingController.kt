@@ -53,19 +53,19 @@ class FaceTrackingController(
                 }
 
                 tracker.onFaceCaptureFrame = { blendShapes, headPose ->
-                    if (stopped.get()) return@onFaceCaptureFrame
+                    if (!stopped.get()) {
+                        val revision = settings.calibrationRevision
+                        if (revision != calibrationRevision) {
+                            calibrationRevision = revision
+                            smoothed = null
+                            tracker.resetAdaptiveBaseline()
+                        }
 
-                    val revision = settings.calibrationRevision
-                    if (revision != calibrationRevision) {
-                        calibrationRevision = revision
-                        smoothed = null
-                        tracker.resetAdaptiveBaseline()
+                        val mapped = mapFrame(blendShapes, headPose)
+                        val filtered = smooth(mapped)
+                        onTracking(filtered)
+                        onDiagnostics(true, tracker.getCurrentFps())
                     }
-
-                    val mapped = mapFrame(blendShapes, headPose)
-                    val filtered = smooth(mapped)
-                    onTracking(filtered)
-                    onDiagnostics(true, tracker.getCurrentFps())
                 }
                 tracker.onFpsUpdate = { fps ->
                     if (!stopped.get()) onDiagnostics(true, fps)
