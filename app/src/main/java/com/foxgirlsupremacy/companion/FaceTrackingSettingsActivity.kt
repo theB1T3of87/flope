@@ -151,7 +151,7 @@ class FaceTrackingSettingsActivity : AppCompatActivity() {
         parent.addView(Slider(this).apply {
             valueFrom = min
             valueTo = max
-            stepSize = step
+            stepSize = 0f // Continuous values: the persisted default 0.42 is not aligned to 0.05 steps.
             value = initial.coerceIn(min, max)
             addOnChangeListener { _, value, fromUser ->
                 if (fromUser) {
