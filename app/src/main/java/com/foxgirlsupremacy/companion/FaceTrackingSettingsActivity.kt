@@ -15,6 +15,7 @@ import kotlin.math.roundToInt
 class FaceTrackingSettingsActivity : AppCompatActivity() {
     private lateinit var settings: Settings
     private lateinit var status: TextView
+    private lateinit var renderFps: TextView
     private lateinit var fps: TextView
     private val values = linkedMapOf<String, TextView>()
     private val handler = Handler(Looper.getMainLooper())
@@ -51,7 +52,8 @@ class FaceTrackingSettingsActivity : AppCompatActivity() {
         })
 
         status = addLine(root, "Estado: aguardando câmera")
-        fps = addLine(root, "FPS: 0")
+        renderFps = addLine(root, "FPS de renderização (meta: 60): 0")
+        fps = addLine(root, "FPS do rastreamento facial: 0")
         section(root, "Cabeça")
         parameter(root, "ParamAngleX", FaceTrackingDiagnostics.ANGLE_X, "Rotação esquerda / direita")
         parameter(root, "ParamAngleY", FaceTrackingDiagnostics.ANGLE_Y, "Rotação cima / baixo")
@@ -110,7 +112,10 @@ class FaceTrackingSettingsActivity : AppCompatActivity() {
             detected -> "Estado: rosto detectado"
             else -> "Estado: câmera ativa, procurando rosto"
         }
-        fps.text = "FPS: " + diagnostics.getFloat(FaceTrackingDiagnostics.FPS, 0f).roundToInt()
+        renderFps.text = "FPS de renderização (meta: 60): " +
+            diagnostics.getFloat(FaceTrackingDiagnostics.RENDER_FPS, 0f).roundToInt()
+        fps.text = "FPS do rastreamento facial: " +
+            diagnostics.getFloat(FaceTrackingDiagnostics.FPS, 0f).roundToInt()
         values.forEach { (key, view) ->
             view.text = String.format(java.util.Locale.US, "%.3f", diagnostics.getFloat(key, 0f))
         }
