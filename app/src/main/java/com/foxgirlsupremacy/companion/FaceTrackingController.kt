@@ -42,6 +42,7 @@ class FaceTrackingController(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
     private val onTracking: (FaceTrackingData?) -> Unit,
+    private val onStatus: (String) -> Unit = {},
 ) {
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val mainExecutor = ContextCompat.getMainExecutor(context)
@@ -61,13 +62,20 @@ class FaceTrackingController(
     private var trackingFpsWindowStartMs = 0L
     private var trackingResultsInWindow = 0
     private var lastTimestampMs = 0L
+    private val firstFrameReported = AtomicBoolean(false)
+
+    private fun reportStatus(message: String) {
+        if (!stopped) mainExecutor.execute { if (!stopped) onStatus(message) }
+    }
 
     fun start() {
         if (stopped || ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            reportStatus("Permissão da câmera ausente")
             publishTracking(null)
             return
         }
 
+        reportStatus("Inicializando MediaPipe…")
         val providerFuture = ProcessCameraProvider.getInstance(context)
         cameraExecutor.execute {
             try {
@@ -87,7 +95,12 @@ class FaceTrackingController(
                     .setResultListener { result, input ->
                         try {
                             if (!stopped) {
-                                publishTracking(result.toTrackingData())
+                                val trackingData = result.toTrackingData()
+                                reportStatus(
+                                    if (trackingData == null) "Câmera OK; nenhum rosto detectado"
+                                    else "Rosto detectado; enviando movimentos ao modelo",
+                                )
+                                publishTracking(trackingData)
                                 recordTrackingResult()
                             }
                         } catch (error: Exception) {
@@ -100,6 +113,7 @@ class FaceTrackingController(
                     }
                     .setErrorListener { error ->
                         Log.e(TAG, "Face Landmarker failed", error)
+                        reportStatus("Erro no reconhecimento: ${error.javaClass.simpleName}")
                         inferenceInFlight.set(false)
                         if (!stopped) publishTracking(null)
                     }
@@ -111,6 +125,7 @@ class FaceTrackingController(
                     return@execute
                 }
                 landmarker = created
+                reportStatus("MediaPipe pronto; conectando câmera…")
 
                 providerFuture.addListener({
                     if (stopped) return@addListener
@@ -150,13 +165,16 @@ class FaceTrackingController(
                             analysis,
                         )
                         Log.i(TAG, "CameraX bound: front camera, targetRotation=$targetRotation, format=RGBA_8888, requestedFpsRange=${targetFpsRange ?: "device-default"}, supportedFpsRanges=$supportedFpsRanges")
+                        reportStatus("Câmera ativa; aguardando imagem…")
                     } catch (error: Exception) {
                         Log.e(TAG, "Could not bind front camera", error)
+                        reportStatus("Falha ao iniciar câmera: ${error.javaClass.simpleName}")
                         publishTracking(null)
                     }
                 }, mainExecutor)
             } catch (error: Exception) {
                 Log.e(TAG, "Could not initialize Face Landmarker", error)
+                reportStatus("Falha no MediaPipe: ${error.javaClass.simpleName}")
                 mainExecutor.execute { if (!stopped) publishTracking(null) }
             }
         }
@@ -170,6 +188,9 @@ class FaceTrackingController(
         var mpImage: MPImage? = null
         try {
             val bitmap = proxy.toUprightBitmap()
+            if (firstFrameReported.compareAndSet(false, true)) {
+                reportStatus("Quadros da câmera recebidos; detectando rosto…")
+            }
             inputFrameWidth = bitmap.width
             inputFrameHeight = bitmap.height
             mpImage = BitmapImageBuilder(bitmap).build()
@@ -189,6 +210,7 @@ class FaceTrackingController(
             }
         } catch (error: Exception) {
             Log.e(TAG, "Could not submit camera frame", error)
+            reportStatus("Falha ao processar imagem: ${error.javaClass.simpleName}")
             mpImage?.close()
             inferenceInFlight.set(false)
             publishTracking(null)

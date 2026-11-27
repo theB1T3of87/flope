@@ -44,6 +44,7 @@ class OverlayService : LifecycleService(), SharedPreferences.OnSharedPreferenceC
     private var snackView: View? = null
     private var radialMenuView: RadialMenuView? = null
     private var loadingView: View? = null
+    private var trackingStatusView: TextView? = null
     private var petModeActive = false
     private lateinit var params: WindowManager.LayoutParams
 
@@ -286,17 +287,49 @@ class OverlayService : LifecycleService(), SharedPreferences.OnSharedPreferenceC
         updateFaceTracking()
     }
 
+    private fun updateTrackingStatus(message: String?) {
+        if (message.isNullOrBlank()) {
+            trackingStatusView?.let { runCatching { windowManager.removeView(it) } }
+            trackingStatusView = null
+            return
+        }
+        val view = trackingStatusView ?: TextView(this).apply {
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 12f
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            setBackgroundColor(android.graphics.Color.argb(220, 24, 24, 32))
+            maxWidth = (resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(120))
+        }.also {
+            val statusParams = overlayParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                touchable = false,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                y = dp(24)
+            }
+            windowManager.addView(it, statusParams)
+            trackingStatusView = it
+        }
+        view.text = "Face tracking · $message"
+    }
+
     private fun updateFaceTracking() {
         faceTrackingController?.stop()
         faceTrackingController = null
+        updateTrackingStatus(null)
         val liveRenderer = renderer as? Live2DRenderer
         if (!settings.faceTrackingEnabled || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED || liveRenderer == null) {
             liveRenderer?.setFaceTrackingData(null)
             return
         }
-        faceTrackingController = FaceTrackingController(this, this) { data ->
-            liveRenderer.setFaceTrackingData(data)
-        }.also { it.start() }
+        updateTrackingStatus("Iniciando…")
+        faceTrackingController = FaceTrackingController(
+            this,
+            this,
+            onTracking = { data -> liveRenderer.setFaceTrackingData(data) },
+            onStatus = ::updateTrackingStatus,
+        ).also { it.start() }
     }
 
     private fun applySettings() {
@@ -605,6 +638,7 @@ class OverlayService : LifecycleService(), SharedPreferences.OnSharedPreferenceC
         removeSnack()
         dismissRadialMenu()
         hideLoading()
+        updateTrackingStatus(null)
         renderer.dispose()
         overlayView?.let { windowManager.removeView(it) }
         overlayView = null
