@@ -182,7 +182,21 @@ private:
     const Csm::CubismId* _idParamAngleZ; ///< パラメータID: ParamAngleX
     const Csm::CubismId* _idParamBodyAngleX; ///< パラメータID: ParamBodyAngleX
     const Csm::CubismId* _idParamEyeBallX; ///< パラメータID: ParamEyeBallX
-    const Csm::CubismId* _idParamEyeBallY; ///< パラメータID: ParamEyeBallXY
+    const Csm::CubismId* _idParamEyeBallY; ///< パラメータID: ParamEyeBallY
+    const Csm::CubismId* _idParamEyeLOpen;
+    const Csm::CubismId* _idParamEyeROpen;
+    const Csm::CubismId* _idParamMouthForm;
+    const Csm::CubismId* _idParamMouthOpenY;
+    Csm::csmInt32 _indexParamAngleX;
+    Csm::csmInt32 _indexParamAngleY;
+    Csm::csmInt32 _indexParamAngleZ;
+    Csm::csmInt32 _indexParamBodyAngleX;
+    Csm::csmInt32 _indexParamEyeLOpen;
+    Csm::csmInt32 _indexParamEyeROpen;
+    Csm::csmInt32 _indexParamEyeBallX;
+    Csm::csmInt32 _indexParamEyeBallY;
+    Csm::csmInt32 _indexParamMouthForm;
+    Csm::csmInt32 _indexParamMouthOpenY;
     Csm::csmBool _motionUpdated; ///< モーション更新フラグ
     Csm::csmBool _faceTrackingActive; ///< Face tracking owns the head pose while enabled
 
