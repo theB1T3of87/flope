@@ -242,10 +242,23 @@ class OverlayService : LifecycleService(), SharedPreferences.OnSharedPreferenceC
 
     private fun createRenderer(): CharacterRenderer {
         val entry = Live2DModels.resolve(this, settings.modelId)
-            ?: return PlaceholderRenderer()
-        return Live2DRenderer(this, entry.dir, entry.jsonFile) {
-            handler.post { hideLoading() }
+        if (entry == null) {
+            getSharedPreferences(FaceTrackingDiagnostics.PREFS, MODE_PRIVATE).edit()
+                .putFloat(FaceTrackingDiagnostics.RENDER_FPS, 0f)
+                .apply()
+            return PlaceholderRenderer()
         }
+        return Live2DRenderer(
+            appContext = this,
+            modelDir = entry.dir,
+            modelJson = entry.jsonFile,
+            onReady = { handler.post { hideLoading() } },
+            onRenderFps = { currentFps ->
+                getSharedPreferences(FaceTrackingDiagnostics.PREFS, MODE_PRIVATE).edit()
+                    .putFloat(FaceTrackingDiagnostics.RENDER_FPS, currentFps)
+                    .apply()
+            },
+        )
     }
 
     private fun showLoading() {
