@@ -38,6 +38,7 @@ class FaceTrackingController(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
     private val onTracking: (FaceTrackingData?) -> Unit,
+    private val onDiagnostics: (faceDetected: Boolean, fps: Float) -> Unit = { _, _ -> },
 ) {
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val mainExecutor = ContextCompat.getMainExecutor(context)
@@ -55,6 +56,11 @@ class FaceTrackingController(
     @Volatile private var inputFrameHeight = 480
     private var lastPoseLogAtMs = 0L
     private var lastTimestampMs = 0L
+    private val trackingSettings = Settings(context)
+    private var calibrationRevision = trackingSettings.calibrationRevision
+    private var fpsWindowStartMs = 0L
+    private var fpsFrames = 0
+    private var measuredFps = 0f
 
     fun start() {
         if (stopped || ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -210,17 +216,27 @@ class FaceTrackingController(
             data
         }
 
+        fpsFrames++
+        if (fpsWindowStartMs == 0L) fpsWindowStartMs = now
+        if (now - fpsWindowStartMs >= 1_000L) {
+            measuredFps = fpsFrames * 1_000f / (now - fpsWindowStartMs).coerceAtLeast(1L)
+            fpsFrames = 0
+            fpsWindowStartMs = now
+        }
+        onDiagnostics(data != null, measuredFps)
+
+        val smoothing = trackingSettings.trackingSmoothing
         val previous = smoothedTrackingData
         val filtered = if (previous == null) target else FaceTrackingData(
-            angleX = lerp(previous.angleX, target.angleX, 0.42f),
-            angleY = lerp(previous.angleY, target.angleY, 0.42f),
-            angleZ = lerp(previous.angleZ, target.angleZ, 0.42f),
+            angleX = lerp(previous.angleX, target.angleX, smoothing),
+            angleY = lerp(previous.angleY, target.angleY, smoothing),
+            angleZ = lerp(previous.angleZ, target.angleZ, smoothing),
             eyeLOpen = smoothEye(previous.eyeLOpen, target.eyeLOpen),
             eyeROpen = smoothEye(previous.eyeROpen, target.eyeROpen),
-            mouthForm = lerp(previous.mouthForm, target.mouthForm, 0.38f),
-            mouthOpen = lerp(previous.mouthOpen, target.mouthOpen, 0.62f),
-            gazeX = lerp(previous.gazeX, target.gazeX, 0.55f),
-            gazeY = lerp(previous.gazeY, target.gazeY, 0.55f),
+            mouthForm = lerp(previous.mouthForm, target.mouthForm, smoothing),
+            mouthOpen = lerp(previous.mouthOpen, target.mouthOpen, smoothing),
+            gazeX = lerp(previous.gazeX, target.gazeX, smoothing),
+            gazeY = lerp(previous.gazeY, target.gazeY, smoothing),
         )
         smoothedTrackingData = filtered
         onTracking(filtered)
@@ -269,6 +285,14 @@ class FaceTrackingController(
     }
 
     private fun FaceLandmarkerResult.toTrackingData(): FaceTrackingData? {
+        val requestedCalibration = trackingSettings.calibrationRevision
+        if (requestedCalibration != calibrationRevision) {
+            neutralHeadRotation = null
+            neutralLandmarkRotation = null
+            calibrationRevision = requestedCalibration
+            smoothedTrackingData = null
+            Log.i(TAG, "Neutral face pose recalibrated")
+        }
         val detectedFaces = faceLandmarks()
         if (detectedFaces.isEmpty()) {
             val now = SystemClock.uptimeMillis()
@@ -326,10 +350,11 @@ class FaceTrackingController(
             (score("eyeLookUpLeft") + score("eyeLookUpRight")) -
                 (score("eyeLookDownLeft") + score("eyeLookDownRight"))
             ) * 0.9f
+        val sensitivity = trackingSettings.trackingSensitivity
         return FaceTrackingData(
-            angleX = angleX,
-            angleY = angleY,
-            angleZ = angleZ,
+            angleX = (angleX * sensitivity).coerceIn(-30f, 30f),
+            angleY = (angleY * sensitivity).coerceIn(-25f, 25f),
+            angleZ = (angleZ * sensitivity).coerceIn(-30f, 30f),
             eyeLOpen = eyeLOpen,
             eyeROpen = eyeROpen,
             mouthForm = mouthForm,
