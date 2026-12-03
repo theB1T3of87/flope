@@ -444,14 +444,16 @@ class FaceTrackingController(
         current: FloatArray,
         neutral: FloatArray,
     ): Triple<Float, Float, Float> {
-        // Both matrices are row-major 3x3 rotations. The relative camera-space
-        // pose is current * inverse(neutral), and inverse(neutral) = transpose.
+        // Both matrices map face-local axes into camera space. To express the
+        // current pose relative to the captured neutral face coordinate system,
+        // compute inverse(neutral) * current (not current * inverse(neutral)).
+        // For an orthonormal rotation, inverse(neutral) = transpose(neutral).
         val relative = FloatArray(9)
         for (row in 0..2) {
             for (column in 0..2) {
                 var value = 0f
                 for (k in 0..2) {
-                    value += current[row * 3 + k] * neutral[column * 3 + k]
+                    value += neutral[k * 3 + row] * current[k * 3 + column]
                 }
                 relative[row * 3 + column] = value
             }
