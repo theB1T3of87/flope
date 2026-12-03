@@ -2,7 +2,9 @@ name: Build Live2D Vtuber Studio APK
 
 on:
   push:
-    branches: [main, fix/mediapipe-vtuber-theme]
+    branches: [main, fix/mediapipe-vtuber-theme, fix/avatar-render-frame-pacing]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
